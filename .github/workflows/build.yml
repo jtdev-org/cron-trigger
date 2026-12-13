@@ -37,10 +37,10 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           # Setting tags replaces the defaults, so keep the branch tag too.
-          # latest is only applied on the default branch.
+          # latest is only applied to master builds.
           tags: |
             type=ref,event=branch
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4
