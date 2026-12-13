@@ -1,0 +1,280 @@
+CRON-TRIGGER
+============
+
+Send a GitHub "repository_dispatch" event to a repository, authenticating
+as a GitHub App.  Run from cron, it lets you trigger a GitHub Actions
+workflow on a schedule (for example, to rebuild or refresh a site) without
+a personal access token tied to your own account.
+
+The script can sleep a random 0-30 minutes before firing, so the request
+does not hit GitHub at the same moment every day.
+
+
+1. REQUIREMENTS
+---------------
+
+- bash
+- openssl
+- curl
+- jq
+
+
+2. HOW IT WORKS
+---------------
+
+1. The script reads the settings for a "slug" from cron-trigger.conf
+   and the private key from app-keys/<slug>.pem.
+2. It builds a JWT (RS256, valid for about 9 minutes) signed with the key.
+3. It exchanges the JWT for a short-lived installation access token:
+       POST /app/installations/<installation_id>/access_tokens
+4. It uses that token to send the event:
+       POST /repos/<owner>/<repo>/dispatches   {"event_type": "..."}
+
+Any workflow in the target repository that listens for that event type
+then runs.
+
+
+3. CREATING THE GITHUB APP
+--------------------------
+
+You need one GitHub App per account that owns the target repository
+(recommended: create the app under the same user or organization that
+owns the repository it will trigger).
+
+3.1 Open the "New GitHub App" form
+
+  Personal user account:
+    1. Click your avatar -> Settings -> Developer settings -> GitHub Apps
+    2. Click "New GitHub App", or go directly to:
+           https://github.com/settings/apps/new
+
+  Organization:
+    1. Go to the organization -> Settings -> Developer settings ->
+       GitHub Apps.  (You must be an organization owner or have the
+       "GitHub App manager" role.)
+    2. Click "New GitHub App", or go directly to:
+           https://github.com/organizations/<ORG>/settings/apps/new
+
+3.2 Fill in the form
+
+  - GitHub App name:  anything unique, e.g. "my-cron-trigger"
+  - Homepage URL:     anything valid, e.g. the URL of the repository
+  - Webhook:          UNCHECK "Active".  No webhook is needed.
+  - Callback URL / OAuth / device flow: leave blank / unchecked.
+  - Repository permissions:
+        Contents: Read and write
+    (This is what the repository dispatch endpoint requires.  Metadata:
+    Read-only is added automatically.  Grant nothing else.)
+  - Where can this GitHub App be installed?
+        "Only on this account"
+  - Click "Create GitHub App".
+
+3.3 Record the App ID and generate a private key
+
+  1. On the app's General page, note the numeric "App ID".
+  2. Scroll to "Private keys" and click "Generate a private key".  A .pem
+     file is downloaded.
+  3. Save it next to the script as app-keys/<slug>.pem, where <slug> is a
+     short name of your choosing (letters, digits, "_" and "-"):
+
+         mkdir -p app-keys
+         mv ~/Downloads/<downloaded-key>.pem app-keys/<slug>.pem
+         chmod 700 app-keys
+         chmod 600 app-keys/<slug>.pem
+
+
+4. INSTALLING THE GITHUB APP
+----------------------------
+
+1. Open the app's settings page and choose "Install App" in the left
+   sidebar.
+   (User app:   https://github.com/settings/apps/<app-name>)
+   (Org app:    https://github.com/organizations/<ORG>/settings/apps/
+                <app-name>)
+2. Click "Install" next to the account that owns the target repository:
+   your user account, or the organization.  (Installing on an
+   organization requires organization owner permissions; if you are not
+   an owner, GitHub sends the owner an approval request.)
+3. Choose "Only select repositories" and pick the repository to trigger.
+4. Click "Install".
+
+5. Find the installation ID.  After installing, GitHub redirects you to a
+   URL ending in the installation ID.  You can also open the installed
+   app's configure page:
+
+     Personal user account:
+         https://github.com/settings/installations/<installation_id>
+
+     Organization:
+         https://github.com/organizations/<ORG>/settings/installations/
+         <installation_id>
+
+   The number at the end of the URL is the installation ID.
+
+Notes:
+
+- An app owned by an account that is set to "Only on this account" can
+  only be installed on that same account.  To have an app owned by one
+  account trigger a repository owned by another, change the app to
+  "Any account" (Advanced tab) and install it on the other account.
+  Using one app per owning account avoids this.
+- If you later change the app's permissions, the installing account or
+  organization must accept the new permissions before they take effect.
+
+
+5. CONFIGURATION
+----------------
+
+Edit cron-trigger.conf (it must sit in the same directory as the
+script).  One line per slug, colon-delimited:
+
+    slug:schedule:app_id:installation_id:owner/repo[:event_type]
+
+- Blank lines and lines beginning with "#" are ignored.
+- slug is the name used on the command line; it selects both the config
+  line and the key file app-keys/<slug>.pem.
+- schedule is a cron expression with five fields (minute hour day-of-month
+  month day-of-week) or a macro such as @daily or @hourly.  It is used
+  when generating the crontab (see -c/--crontab and the Docker section).
+- event_type is optional and defaults to "cron-trigger".
+
+Example:
+
+    # personal site, every day at 06:00
+    mysite:0 6 * * *:123456:78901234:octocat/octocat.github.io
+    # organization repo with a custom event type, Mondays at 03:30
+    docs:30 3 * * 1:123457:78901299:octo-org/website:nightly-refresh
+
+
+6. TARGET REPOSITORY WORKFLOW
+-----------------------------
+
+In the target repository, add a workflow that listens for the event type.
+For example, .github/workflows/refresh.yml:
+
+    name: Refresh
+    on:
+      repository_dispatch:
+        types: [cron-trigger]
+      workflow_dispatch:
+
+    jobs:
+      refresh:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - run: echo "Triggered by cron"
+
+The workflow file must exist on the repository's default branch for
+repository_dispatch events to run it.  The "types" list must include the
+event_type configured above.
+
+
+7. USAGE
+--------
+
+    ./cron-trigger.sh [-r|--random] [-s|--silent] <slug>
+    ./cron-trigger.sh -c|--crontab
+
+    -r, --random   sleep a random 0-30 minutes before triggering
+    -s, --silent   print nothing on success (errors still go to stderr)
+    -c, --crontab  validate the config and print a crontab, one line per slug
+    -h, --help     show usage
+
+Test it by hand first, with no delay:
+
+    ./cron-trigger.sh mysite
+
+Then check the "Actions" tab of the target repository for a new run.
+
+
+8. SCHEDULING WITH CRON
+-----------------------
+
+Edit your crontab with "crontab -e" and add, for example:
+
+    # Every day at 06:00, plus a random 0-30 minute delay
+    0 6 * * * /path/to/cron-trigger/cron-trigger.sh -r -s mysite
+
+With -s the job is silent on success, so cron only mails you when
+something fails.  Make sure cron's PATH can find openssl, curl and jq
+(set PATH= at the top of the crontab if needed).
+
+"./cron-trigger.sh -c" (or --crontab) prints one crontab line per entry in the
+configuration, using each entry's schedule.  Its output is redirected to
+the container log (/proc/1/fd/*); on a host, edit those redirects or
+append your own.
+
+
+9. TROUBLESHOOTING
+------------------
+
+"cannot read key file ..."
+    app-keys/<slug>.pem is missing or unreadable.
+
+"slug ... not found" / "too many fields"
+    Check the line in cron-trigger.conf (exactly four or five
+    colon-separated fields).
+
+HTTP 401 when requesting the installation token
+    Wrong App ID, wrong or mismatched private key, or the machine's clock
+    is far off (the JWT is time-limited).
+
+HTTP 404 when requesting the installation token
+    Wrong installation ID, or the app was uninstalled.
+
+HTTP 403 or 404 when sending the dispatch
+    The app lacks "Contents: Read and write", the repository was not
+    selected in the installation, the owner/repo is misspelled, or a
+    permission change has not yet been accepted by the account owner.
+
+The call succeeds (HTTP 204) but no workflow runs
+    The workflow is not on the default branch, or its "types" list does
+    not match the event_type in the configuration.
+
+
+10. SECURITY
+------------
+
+- The .pem file is a credential.  Keep app-keys/ out of version control
+  (add "app-keys/" to .gitignore), keep it mode 600 inside a mode 700
+  directory, and never share it.
+- Grant the app only the Contents permission and install it only on the
+  repositories that need triggering.
+- To rotate or revoke a key, go to the app's settings page -> Private
+  keys, generate a new key, replace the file, then delete the old key.
+
+
+11. RUNNING IN DOCKER
+---------------------
+
+Files: Dockerfile, compose.yaml, docker-entrypoint.sh, .dockerignore
+
+The image is based on debian:trixie-slim.  cron-trigger.conf is baked into
+the image, and the crontab is generated from it at build time with
+"cron-trigger.sh --crontab" or "cron-trigger.sh -c" (a bad configuration
+fails the build).  After editing the configuration, rebuild.  The private
+keys are never copied into the image; provide them at run time in either or
+both of these ways:
+
+  A. Bind mount: ./app-keys is mounted at /app/app-keys (read-only) and
+     holds <slug>.pem files.
+  B. Compose secrets: one secret per slug with target <slug>.pem, which
+     appears at /run/secrets/<slug>.pem.
+
+If a key is supplied both ways, the bind mount wins.  On start, the
+entrypoint copies the keys to /run/keys (mode 600) and warns about any
+slug without a key.
+
+Set TZ in compose.yaml to the time zone the schedules are written for
+(the default is UTC).
+
+    docker build -t cron-trigger .   build the image (compose.yaml has no
+                                     build section; rebuild after editing
+                                     the configuration)
+    docker compose up -d             start
+    docker compose logs -f           follow the job output
+
+Test a single run, without waiting for the schedule:
+
+    docker compose run --rm cron-trigger mysite

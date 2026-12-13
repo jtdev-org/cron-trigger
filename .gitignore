@@ -1,0 +1,22 @@
+# GitHub App private keys — never commit
+app-keys/
+*.pem
+*.key
+
+# Local env / overrides
+.env
+.env.*
+compose.override.yaml
+compose.override.yml
+
+# JetBrains / editors
+.idea/
+.vscode/
+*.swp
+*~
+
+# macOS
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json

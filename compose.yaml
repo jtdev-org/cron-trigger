@@ -1,0 +1,16 @@
+services:
+  cron-trigger:
+    image: ghcr.io/jtdev-org/cron-trigger   # built by .github/workflows/build.yml
+    restart: unless-stopped
+    environment:
+      TZ: America/Chicago               # the zone the conf schedules are written for
+    # Provide keys with option A, option B, or both (remove the one you don't use).
+    volumes:
+      - ./app-keys:/app/app-keys:ro     # option A: bind mount of <slug>.pem files
+    secrets:                            # option B: compose secrets, one per slug
+      - source: rover_key
+        target: rover.pem               # appears at /run/secrets/rover.pem
+
+secrets:
+  rover_key:
+    file: ./app-keys/rover.pem

@@ -1,0 +1,4 @@
+app-keys/
+*.pem
+.idea/
+.git/
